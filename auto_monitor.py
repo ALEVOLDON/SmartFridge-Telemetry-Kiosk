@@ -979,7 +979,9 @@ def find_open_cycle_start():
         if prev_sample_ts:
             dt_c = parse_iso(ts)
             dt_p = parse_iso(prev_sample_ts)
-            if dt_c and dt_p and (dt_c - dt_p).total_seconds() >= 60:
+            # Wi-Fi packet drops / socket reconnection gaps under 3 minutes during compressor run
+            # must not split an active cooling run into false micro-cycles
+            if dt_c and dt_p and (dt_c - dt_p).total_seconds() >= 180:
                 if run_start and len(run_powers) >= 3 and run_end:
                     st_dt = parse_iso(run_start)
                     en_dt = parse_iso(run_end)
