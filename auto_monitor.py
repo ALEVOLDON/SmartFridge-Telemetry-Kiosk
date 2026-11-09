@@ -1244,11 +1244,11 @@ def _local_status(cfg):
             loc_key,
             version=ver,
             persist=False,
-            connection_timeout=2.5,
-            connection_retry_limit=1,
-            connection_retry_delay=0,
+            connection_timeout=4.0,
+            connection_retry_limit=2,
+            connection_retry_delay=0.5,
         )
-        d.set_retry(False)
+        d.set_retry(True)
         st = d.status()
         try:
             d.close()
@@ -1358,6 +1358,7 @@ def tuya_poller():
     stuck_alert_sent = False
     last_stuck_alert_time = 0.0
     STUCK_WARN_POLLS = 75  # ~20 minutes (75 * 16s = 1200s, allows internal firmware watchdog to self-recover)
+    OFFLINE_BLACKOUT_STREAK = 4  # ~45-60s of confirmed socket unreachable before alerting blackout
     offline_streak = 0
     blackout_active = False
     blackout_start_time = None
@@ -1763,7 +1764,7 @@ def tuya_poller():
                 state["connection_source"] = ""
                 state["error_message"] = tele.get("msg", "Tuya request error")
                 sleep_sec = 10
-                if offline_streak >= 2:
+                if offline_streak >= OFFLINE_BLACKOUT_STREAK:
                     if not blackout_active:
                         blackout_active = True
                         blackout_start_time = datetime.now().isoformat()
@@ -1801,7 +1802,7 @@ def tuya_poller():
             state["connection_source"] = ""
             state["error_message"] = str(e)
             sleep_sec = 10
-            if offline_streak >= 2:
+            if offline_streak >= OFFLINE_BLACKOUT_STREAK:
                 if not blackout_active:
                     blackout_active = True
                     blackout_start_time = datetime.now().isoformat()
