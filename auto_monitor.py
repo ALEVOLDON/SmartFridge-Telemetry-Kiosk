@@ -131,6 +131,8 @@ _poller_thread = None
 _telegram_bot = None
 _schema_ready = False
 _schema_lock = threading.Lock()
+_config_lock = threading.RLock()
+_cache_lock = threading.RLock()
 
 def is_localhost_request():
     """Checks if request originated from the server host itself."""
@@ -246,6 +248,15 @@ def _ensure_schema(conn):
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cycles_start_end ON cycles(start_time, end_time)")
     except Exception:
         pass
+    for idx_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_measurements_timestamp ON measurements(timestamp)",
+        "CREATE INDEX IF NOT EXISTS idx_cycles_start_time ON cycles(start_time)",
+        "CREATE INDEX IF NOT EXISTS idx_blackouts_end_time ON blackouts(end_time)",
+    ):
+        try:
+            c.execute(idx_sql)
+        except Exception:
+            pass
 
 def init_db():
     conn = db_connect()
@@ -333,25 +344,27 @@ def load_config():
         "telegram_chat_id": "",
         "telegram_enabled": False
     }
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                cfg.update(loaded)
-        except Exception:
-            pass
+    with _config_lock:
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    cfg.update(loaded)
+            except Exception:
+                pass
     return cfg
 
 def save_config(cfg):
     tmp_file = CONFIG_FILE + ".tmp"
-    try:
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=4, ensure_ascii=False)
-        os.replace(tmp_file, CONFIG_FILE)
-    except Exception:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=4, ensure_ascii=False)
+    with _config_lock:
+        try:
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
+            os.replace(tmp_file, CONFIG_FILE)
+        except Exception:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
 
 # No Frost timer counts compressor ON time (~8–10 h), then a 10–25 min
 # sheath heater at ~150–175 W. SK170K cooling is 115–142 W steady.
@@ -1341,6 +1354,52 @@ def prune_old_measurements(retention_days=7):
     except Exception as e:
         print(f"Prune error: {e}")
 
+def _has_tuya_credentials(cfg):
+    """Return True if either Zero-Cloud LAN credentials or Tuya Cloud credentials are configured."""
+    dev_id = (cfg.get("device_id") or "").strip()
+    if not dev_id:
+        return False
+    has_local = bool((cfg.get("local_key") or "").strip())
+    has_cloud = bool((cfg.get("api_key") or "").strip() and (cfg.get("api_secret") or "").strip())
+    return has_local or has_cloud
+
+def _has_cloud_credentials(cfg):
+    return bool((cfg.get("api_key") or "").strip() and (cfg.get("api_secret") or "").strip() and (cfg.get("device_id") or "").strip())
+
+def _apply_active_blackout_state(blackout_active, blackout_start_time):
+    """Update live telemetry state when the smart plug is confirmed offline."""
+    if not blackout_active:
+        blackout_active = True
+        blackout_start_time = datetime.now().isoformat()
+        if _telegram_bot:
+            try:
+                _telegram_bot.notify_telegram(
+                    "⚡ <b>Внимание: Отключение питания!</b>\nРозетка холодильника обесточена. Зафиксирована авария электросети."
+                )
+            except Exception:
+                pass
+    b_st = parse_iso(blackout_start_time)
+    b_dur = int((datetime.now() - b_st).total_seconds()) if b_st else 0
+    state["blackout_active"] = True
+    state["blackout_start_time"] = blackout_start_time
+    state["blackout_duration_sec"] = b_dur
+    state["blackout_duration_str"] = format_gap_str(b_dur) or "0 мин"
+    state["current_mode"] = "blackout"
+    state["mode_title"] = "🔴 ЭЛЕКТРИЧЕСТВО ОТКЛЮЧЕНО (БЛЭКАУТ)"
+    state["power"] = 0.0
+    state["voltage"] = 0.0
+    state["current"] = 0.0
+    state["is_running"] = False
+    state["cycle_duration_sec"] = 0
+    state["rest_duration_sec"] = b_dur
+    ez, er = estimated_chamber_temps(False, b_dur, blackout_sec=b_dur)
+    if state.get("temp_freezer_estimated", True):
+        state["temp_freezer"] = ez
+    if state.get("temp_fridge_estimated", True):
+        state["temp_fridge"] = er
+    state["last_update"] = datetime.now().strftime("%H:%M:%S")
+    return blackout_active, blackout_start_time
+
 def tuya_poller():
     global state
     cycle_powers = []
@@ -1353,7 +1412,7 @@ def tuya_poller():
     mode_switch_streak = 0
     ON_STREAK = 2
     OFF_STREAK = 2
-    cloud_ok = False
+    cloud_sync_attempted = False
     last_pvi = None
     stuck_pvi_count = 0
     total_stuck_polls = 0
@@ -1380,20 +1439,21 @@ def tuya_poller():
     
     while True:
         cfg = load_config()
-        if not (cfg.get("api_key") and cfg.get("api_secret") and cfg.get("device_id")):
+        if not _has_tuya_credentials(cfg):
             state["connected"] = False
-            state["error_message"] = "Waiting for Tuya API credentials in config.json"
+            state["error_message"] = "Waiting for Tuya credentials (device_id + local_key) in config.json"
             time.sleep(3)
             continue
             
         poll_count += 1
-        if (not cloud_ok and poll_count % 5 == 0) or poll_count % CLOUD_SYNC_EVERY_POLLS == 0:
-            if sync_cloud_history():
-                cloud_ok = True
+        if _has_cloud_credentials(cfg) and ((not cloud_sync_attempted and poll_count == 5) or poll_count % CLOUD_SYNC_EVERY_POLLS == 0):
+            cloud_sync_attempted = True
+            sync_cloud_history()
         if poll_count % PRUNE_EVERY_POLLS == 0:
             prune_old_measurements(7)
             
         sleep_sec = 16
+        blackout_just_closed = False
         try:
             tele = fetch_device_telemetry(cfg)
             
@@ -1402,21 +1462,25 @@ def tuya_poller():
                 if blackout_active and blackout_start_time:
                     try:
                         b_st = parse_iso(blackout_start_time)
+                        b_end_iso = datetime.now().isoformat()
                         b_dur = int((datetime.now() - b_st).total_seconds()) if b_st else 0
                         if b_dur >= 45:
                             safety = food_safety_label(b_dur)
                             conn_bl = db_connect()
-                            cur_bl = conn_bl.cursor()
-                            cur_bl.execute(
-                                "INSERT INTO blackouts (start_time, end_time, duration_sec, food_safety_status) VALUES (?, ?, ?, ?)",
-                                (blackout_start_time, datetime.now().isoformat(), b_dur, safety)
-                            )
-                            conn_bl.commit()
-                            conn_bl.close()
+                            try:
+                                cur_bl = conn_bl.cursor()
+                                cur_bl.execute(
+                                    "INSERT OR IGNORE INTO blackouts (start_time, end_time, duration_sec, food_safety_status) VALUES (?, ?, ?, ?)",
+                                    (blackout_start_time, b_end_iso, b_dur, safety)
+                                )
+                                conn_bl.commit()
+                            finally:
+                                conn_bl.close()
+                            blackout_just_closed = True
                             update_last_blackout_state()
                             if _telegram_bot:
                                 try:
-                                    _telegram_bot.notify_blackout_resolved(blackout_start_time, datetime.now().isoformat(), b_dur, safety)
+                                    _telegram_bot.notify_blackout_resolved(blackout_start_time, b_end_iso, b_dur, safety)
                                 except Exception:
                                     pass
                     except Exception as b_err:
@@ -1697,57 +1761,63 @@ def tuya_poller():
                     if state.get("temp_fridge_estimated", True):
                         state["temp_fridge"] = er
                 
+                conn = None
                 try:
                     conn = db_connect()
                     cur = conn.cursor()
 
-                    # Proactive cold-boot / blackout gap detection before saving new measurement
-                    cur.execute("SELECT timestamp, power, voltage FROM measurements ORDER BY id DESC LIMIT 1")
-                    last_m = cur.fetchone()
-                    if last_m and last_m[0]:
-                        prev_ts = parse_iso(last_m[0])
-                        curr_ts = parse_iso(now_iso)
-                        if prev_ts and curr_ts:
-                            gap_sec = (curr_ts - prev_ts).total_seconds()
-                            uptime_sec = 999999.0
-                            try:
-                                with open("/proc/uptime", "r") as f:
-                                    uptime_sec = float(f.read().split()[0])
-                            except Exception:
-                                pass
-                            is_cold_boot = (uptime_sec <= 900)
-                            if (gap_sec >= 60 and is_cold_boot) or (gap_sec >= 120):
-                                cur.execute("SELECT COUNT(*) FROM blackouts WHERE start_time = ?", (last_m[0],))
-                                if cur.fetchone()[0] == 0:
-                                    # 1. Close unclosed cycle prior to the blackout
-                                    cfg_c = load_config()
-                                    c_start = cfg_c.get("current_start_time")
-                                    if c_start and c_start < last_m[0]:
-                                        c_st_dt = parse_iso(c_start)
-                                        if c_st_dt:
-                                            c_dur = int((prev_ts - c_st_dt).total_seconds())
-                                            if c_dur >= 60:
-                                                cur.execute("""
-                                                    INSERT OR IGNORE INTO cycles (start_time, end_time, duration_sec, avg_power, avg_voltage, cycle_type)
-                                                    VALUES (?, ?, ?, ?, ?, ?)
-                                                """, (c_start, last_m[0], c_dur, float(last_m[1] or 135.0), float(last_m[2] or 210.0), "cooling"))
-                                    cfg_c["current_start_time"] = None
-                                    cfg_c["last_stop_time"] = last_m[0]
-                                    save_config(cfg_c)
+                    # Proactive cold-boot / blackout gap detection before saving new measurement.
+                    # Skip if we just closed an active blackout in this exact poll iteration to prevent duplicate records/alerts.
+                    if not blackout_just_closed:
+                        cur.execute("SELECT timestamp, power, voltage FROM measurements ORDER BY id DESC LIMIT 1")
+                        last_m = cur.fetchone()
+                        if last_m and last_m[0]:
+                            prev_ts = parse_iso(last_m[0])
+                            curr_ts = parse_iso(now_iso)
+                            if prev_ts and curr_ts:
+                                gap_sec = (curr_ts - prev_ts).total_seconds()
+                                uptime_sec = 999999.0
+                                try:
+                                    with open("/proc/uptime", "r") as f:
+                                        uptime_sec = float(f.read().split()[0])
+                                except Exception:
+                                    pass
+                                is_cold_boot = (uptime_sec <= 900)
+                                if (gap_sec >= 60 and is_cold_boot) or (gap_sec >= 120):
+                                    cur.execute(
+                                        "SELECT COUNT(*) FROM blackouts WHERE start_time = ? OR (end_time >= ? AND start_time <= ?)",
+                                        (last_m[0], last_m[0], now_iso),
+                                    )
+                                    if cur.fetchone()[0] == 0:
+                                        # 1. Close unclosed cycle prior to the blackout
+                                        cfg_c = load_config()
+                                        c_start = cfg_c.get("current_start_time")
+                                        if c_start and c_start < last_m[0]:
+                                            c_st_dt = parse_iso(c_start)
+                                            if c_st_dt:
+                                                c_dur = int((prev_ts - c_st_dt).total_seconds())
+                                                if c_dur >= 60:
+                                                    cur.execute("""
+                                                        INSERT OR IGNORE INTO cycles (start_time, end_time, duration_sec, avg_power, avg_voltage, cycle_type)
+                                                        VALUES (?, ?, ?, ?, ?, ?)
+                                                    """, (c_start, last_m[0], c_dur, float(last_m[1] or 135.0), float(last_m[2] or 210.0), "cooling"))
+                                        cfg_c["current_start_time"] = None
+                                        cfg_c["last_stop_time"] = last_m[0]
+                                        save_config(cfg_c)
 
-                                    # 2. Auto-record blackout into database
-                                    safety = food_safety_label(gap_sec)
-                                    cur.execute("""
-                                        INSERT INTO blackouts (start_time, end_time, duration_sec, food_safety_status)
-                                        VALUES (?, ?, ?, ?)
-                                    """, (last_m[0], now_iso, int(gap_sec), safety))
-                                    conn.commit()
-                                    update_last_blackout_state()
-                                    if _telegram_bot:
-                                        try:
-                                            _telegram_bot.notify_blackout_resolved(last_m[0], now_iso, int(gap_sec), safety)
-                                        except Exception:
-                                            pass
+                                        # 2. Auto-record blackout into database
+                                        safety = food_safety_label(gap_sec)
+                                        cur.execute("""
+                                            INSERT OR IGNORE INTO blackouts (start_time, end_time, duration_sec, food_safety_status)
+                                            VALUES (?, ?, ?, ?)
+                                        """, (last_m[0], now_iso, int(gap_sec), safety))
+                                        conn.commit()
+                                        update_last_blackout_state()
+                                        if _telegram_bot:
+                                            try:
+                                                _telegram_bot.notify_blackout_resolved(last_m[0], now_iso, int(gap_sec), safety)
+                                            except Exception:
+                                                pass
 
                     tf = None if state.get("temp_freezer_estimated", True) else state.get("temp_freezer")
                     tr = None if state.get("temp_fridge_estimated", True) else state.get("temp_fridge")
@@ -1756,9 +1826,14 @@ def tuya_poller():
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ''', (now_iso, state["power"], state["voltage"], state["current"], 1 if state["is_running"] else 0, state["current_mode"], tf, tr))
                     conn.commit()
-                    conn.close()
-                except Exception:
-                    pass
+                except Exception as db_err:
+                    print(f"[{datetime.now().strftime('%H:%M:%S')}] DB write error: {db_err}")
+                finally:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
                 
             else:
                 offline_streak += 1
@@ -1767,36 +1842,7 @@ def tuya_poller():
                 state["error_message"] = tele.get("msg", "Tuya request error")
                 sleep_sec = 10
                 if offline_streak >= OFFLINE_BLACKOUT_STREAK:
-                    if not blackout_active:
-                        blackout_active = True
-                        blackout_start_time = datetime.now().isoformat()
-                        if _telegram_bot:
-                            try:
-                                _telegram_bot.notify_telegram(
-                                    "⚡ <b>Внимание: Отключение питания!</b>\nРозетка холодильника обесточена. Зафиксирована авария электросети."
-                                )
-                            except Exception:
-                                pass
-                    b_st = parse_iso(blackout_start_time)
-                    b_dur = int((datetime.now() - b_st).total_seconds()) if b_st else 0
-                    state["blackout_active"] = True
-                    state["blackout_start_time"] = blackout_start_time
-                    state["blackout_duration_sec"] = b_dur
-                    state["blackout_duration_str"] = format_gap_str(b_dur) or "0 мин"
-                    state["current_mode"] = "blackout"
-                    state["mode_title"] = "🔴 ЭЛЕКТРИЧЕСТВО ОТКЛЮЧЕНО (БЛЭКАУТ)"
-                    state["power"] = 0.0
-                    state["voltage"] = 0.0
-                    state["current"] = 0.0
-                    state["is_running"] = False
-                    state["cycle_duration_sec"] = 0
-                    state["rest_duration_sec"] = b_dur
-                    ez, er = estimated_chamber_temps(False, b_dur, blackout_sec=b_dur)
-                    if state.get("temp_freezer_estimated", True):
-                        state["temp_freezer"] = ez
-                    if state.get("temp_fridge_estimated", True):
-                        state["temp_fridge"] = er
-                    state["last_update"] = datetime.now().strftime("%H:%M:%S")
+                    blackout_active, blackout_start_time = _apply_active_blackout_state(blackout_active, blackout_start_time)
                 
         except Exception as e:
             offline_streak += 1
@@ -1805,41 +1851,12 @@ def tuya_poller():
             state["error_message"] = str(e)
             sleep_sec = 10
             if offline_streak >= OFFLINE_BLACKOUT_STREAK:
-                if not blackout_active:
-                    blackout_active = True
-                    blackout_start_time = datetime.now().isoformat()
-                    if _telegram_bot:
-                        try:
-                            _telegram_bot.notify_telegram(
-                                "⚡ <b>Внимание: Отключение питания!</b>\nРозетка холодильника обесточена. Зафиксирована авария электросети."
-                            )
-                        except Exception:
-                            pass
-                b_st = parse_iso(blackout_start_time)
-                b_dur = int((datetime.now() - b_st).total_seconds()) if b_st else 0
-                state["blackout_active"] = True
-                state["blackout_start_time"] = blackout_start_time
-                state["blackout_duration_sec"] = b_dur
-                state["blackout_duration_str"] = format_gap_str(b_dur) or "0 мин"
-                state["current_mode"] = "blackout"
-                state["mode_title"] = "🔴 ЭЛЕКТРИЧЕСТВО ОТКЛЮЧЕНО (БЛЭКАУТ)"
-                state["power"] = 0.0
-                state["voltage"] = 0.0
-                state["current"] = 0.0
-                state["is_running"] = False
-                state["cycle_duration_sec"] = 0
-                state["rest_duration_sec"] = b_dur
-                ez, er = estimated_chamber_temps(False, b_dur, blackout_sec=b_dur)
-                if state.get("temp_freezer_estimated", True):
-                    state["temp_freezer"] = ez
-                if state.get("temp_fridge_estimated", True):
-                    state["temp_fridge"] = er
-                state["last_update"] = datetime.now().strftime("%H:%M:%S")
+                blackout_active, blackout_start_time = _apply_active_blackout_state(blackout_active, blackout_start_time)
 
         # Hourly cloud energy reconciliation in detached background thread (XX:05)
         now_dt = datetime.now()
         global _last_hourly_reconcile_hour
-        if now_dt.minute >= 5 and now_dt.hour != _last_hourly_reconcile_hour:
+        if _has_cloud_credentials(cfg) and now_dt.minute >= 5 and now_dt.hour != _last_hourly_reconcile_hour:
             _last_hourly_reconcile_hour = now_dt.hour
             def _bg_hourly():
                 try:
@@ -2103,8 +2120,9 @@ _analytics_cache = {
 }
 
 def invalidate_history_cache():
-    _history_cache["last_built"] = 0.0
-    _analytics_cache["last_built"] = 0.0
+    with _cache_lock:
+        _history_cache["last_built"] = 0.0
+        _analytics_cache["last_built"] = 0.0
 
 def build_completed_history_cache():
     conn = db_connect()
@@ -2254,26 +2272,30 @@ def build_completed_history_cache():
 
     overall_krv = duty_cycle(total_work_sec, total_rest_sec) or 0.38
 
-    _history_cache["cycles"] = enhanced_cycles
-    _history_cache["blackouts"] = formatted_blackouts
-    _history_cache["summary"] = {
-        "overall_krv": overall_krv,
-        "total_cycles": len(enhanced_cycles),
-        "krv_status": "🟢 Отличный (энергоэффективный)" if overall_krv <= 0.50 else "🟡 Повышенный"
-    }
-    _history_cache["last_built"] = time.time()
+    with _cache_lock:
+        _history_cache["cycles"] = enhanced_cycles
+        _history_cache["blackouts"] = formatted_blackouts
+        _history_cache["summary"] = {
+            "overall_krv": overall_krv,
+            "total_cycles": len(enhanced_cycles),
+            "krv_status": "🟢 Отличный (энергоэффективный)" if overall_krv <= 0.50 else "🟡 Повышенный"
+        }
+        _history_cache["last_built"] = time.time()
 
 @app.route("/api/history")
 def get_history():
     now = time.time()
-    if not _history_cache["cycles"] or (now - _history_cache["last_built"]) > 45.0:
+    with _cache_lock:
+        need_rebuild = not _history_cache["cycles"] or (now - _history_cache["last_built"]) > 45.0
+    if need_rebuild:
         build_completed_history_cache()
         
     limit_param = request.args.get("limit", "30").strip().lower()
     
-    cached_cycles = _history_cache["cycles"]
-    cached_blackouts = _history_cache["blackouts"]
-    cached_summary = _history_cache["summary"]
+    with _cache_lock:
+        cached_cycles = list(_history_cache["cycles"])
+        cached_blackouts = list(_history_cache["blackouts"])
+        cached_summary = dict(_history_cache["summary"])
     
     total_count = len(cached_cycles)
     
@@ -2322,7 +2344,7 @@ def get_history():
         "summary": summary_out
     })
 
-def build_analytics_cache(tariff=None, currency=None):
+def build_analytics_cache(tariff=None, currency=None, update_cache=True):
     cfg = load_config()
     default_tariff = float(cfg.get("electricity_tariff", 5.0))
     try:
@@ -2448,7 +2470,8 @@ def build_analytics_cache(tariff=None, currency=None):
         v_moderate_count = v_row[4] or 0
         v_norm_count = v_row[5] or 0
 
-        # 4. Hourly Activity Profile (last 7 days)
+        # 4. Hourly Activity Profile (last 7 days, local time)
+        seven_days_ago = (datetime.now() - timedelta(days=7)).isoformat()
         cur.execute("""
             SELECT 
                 substr(timestamp, 12, 2) as hr,
@@ -2456,10 +2479,10 @@ def build_analytics_cache(tariff=None, currency=None):
                 sum(case when is_running = 1 then 1 else 0 end) as run_samples,
                 round(avg(voltage), 1) as avg_v
             FROM measurements
-            WHERE timestamp >= date('now', '-7 days')
+            WHERE timestamp >= ?
             GROUP BY hr
             ORDER BY hr ASC
-        """)
+        """, (seven_days_ago,))
         hourly_raw = cur.fetchall()
         conn.close()
 
@@ -2525,10 +2548,12 @@ def build_analytics_cache(tariff=None, currency=None):
             "daily_timeline": timeline[-14:],
             "hourly_profile": hourly_profile
         }
-        _analytics_cache["data"] = result
-        _analytics_cache["last_built"] = time.time()
-        _analytics_cache["tariff"] = current_tariff
-        _analytics_cache["currency"] = current_currency
+        if update_cache:
+            with _cache_lock:
+                _analytics_cache["data"] = result
+                _analytics_cache["last_built"] = time.time()
+                _analytics_cache["tariff"] = current_tariff
+                _analytics_cache["currency"] = current_currency
         return result
     except Exception as e:
         print(f"Error building analytics: {e}")
@@ -2549,13 +2574,17 @@ def get_analytics():
     curr_param = request.args.get("currency")
     force = request.args.get("refresh") == "1"
 
-    # Invalidate if tariff changed or refresh requested
-    if tariff_param is not None or curr_param is not None or force:
-        build_analytics_cache(tariff_param, curr_param)
-    elif not _analytics_cache["data"] or (now - _analytics_cache["last_built"]) > 60.0:
-        build_analytics_cache()
+    # Custom query overrides must not poison the shared default analytics cache
+    if tariff_param is not None or curr_param is not None:
+        return jsonify(build_analytics_cache(tariff_param, curr_param, update_cache=False))
 
-    return jsonify(_analytics_cache["data"])
+    with _cache_lock:
+        cached = _analytics_cache["data"]
+        fresh = cached is not None and not force and (now - _analytics_cache["last_built"]) <= 60.0
+    if not fresh:
+        cached = build_analytics_cache(update_cache=True)
+
+    return jsonify(cached)
 
 @app.route("/api/reconcile-energy", methods=["GET", "POST"])
 def reconcile_energy_api():
@@ -2679,8 +2708,9 @@ def start_background_services():
 
 @app.route("/<path:filename>")
 def serve_root_static(filename):
-    target = os.path.join(STATIC_DIR, filename)
-    if os.path.isfile(target):
+    base = os.path.realpath(STATIC_DIR)
+    target = os.path.realpath(os.path.join(base, filename))
+    if os.path.commonpath([base, target]) == base and os.path.isfile(target):
         return send_from_directory(STATIC_DIR, filename)
     return jsonify({"error": f"File '{filename}' not found"}), 404
 

@@ -44,6 +44,9 @@ cd "$DIR" || exit 0
     while true; do
         su 0 sh "$FIX" >/dev/null 2>&1
         if ! pgrep -f "auto_monitor.py" >/dev/null 2>&1; then
+            if [ -f "$DIR/monitor.log" ] && [ "$(wc -c < "$DIR/monitor.log" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+                mv -f "$DIR/monitor.log" "$DIR/monitor.log.1" 2>/dev/null || : > "$DIR/monitor.log"
+            fi
             "$PY" auto_monitor.py --host 0.0.0.0 --port 8088 >> "$DIR/monitor.log" 2>&1
         fi
         sleep 10

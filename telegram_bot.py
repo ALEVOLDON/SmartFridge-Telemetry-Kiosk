@@ -11,11 +11,11 @@ Provides:
 """
 
 from datetime import datetime, timedelta
+import html
 import json
 import logging
 import threading
 import time
-import urllib.parse
 
 try:
     import requests
@@ -121,6 +121,13 @@ class FridgeTelegramBot:
         self.chat_ids = self._parse_chat_ids(chat_id)
         self.enabled = bool(enabled and self.token and self.chat_ids)
 
+    def _sanitize_error(self, text):
+        """Ensure bot token is never exposed in logs or error descriptions."""
+        msg = str(text or "")
+        if self.token and self.token in msg:
+            msg = msg.replace(self.token, "***")
+        return msg
+
     def _api_call(self, method, payload=None, timeout=10):
         """Execute a Telegram Bot API method via HTTP POST."""
         if not self.token:
@@ -138,13 +145,13 @@ class FridgeTelegramBot:
                     return resp.json()
                 try:
                     err_json = resp.json()
-                    self.last_error_desc = err_json.get("description", resp.text)
+                    self.last_error_desc = self._sanitize_error(err_json.get("description", resp.text))
                 except Exception:
-                    self.last_error_desc = resp.text
-                logger.warning("Telegram API error %s: %s", resp.status_code, resp.text)
+                    self.last_error_desc = self._sanitize_error(resp.text)
+                logger.warning("Telegram API error %s: %s", resp.status_code, self.last_error_desc)
             except Exception as e:
-                self.last_error_desc = str(e)
-                logger.debug("Telegram API request error: %s", e)
+                self.last_error_desc = self._sanitize_error(e)
+                logger.debug("Telegram API request error: %s", self.last_error_desc)
         else:
             try:
                 import urllib.request
@@ -157,16 +164,16 @@ class FridgeTelegramBot:
                 try:
                     if hasattr(e, "read"):
                         err_json = json.loads(e.read().decode("utf-8"))
-                        self.last_error_desc = err_json.get("description", str(e))
+                        self.last_error_desc = self._sanitize_error(err_json.get("description", str(e)))
                     else:
-                        self.last_error_desc = str(e)
+                        self.last_error_desc = self._sanitize_error(e)
                 except Exception:
-                    self.last_error_desc = str(e)
-                logger.debug("Telegram API error: %s", e)
+                    self.last_error_desc = self._sanitize_error(e)
+                logger.debug("Telegram API error: %s", self.last_error_desc)
         return None
 
     def send_message(self, text, chat_id=None, reply_markup=None, parse_mode="HTML"):
-        """Send a message to authorized chat."""
+        """Send a message to authorized chat, falling back to plain text on HTML parse errors."""
         target_chat = str(chat_id or self.chat_id).strip()
         if not self.token or not target_chat:
             return False
@@ -174,14 +181,26 @@ class FridgeTelegramBot:
         payload = {
             "chat_id": target_chat,
             "text": text,
-            "parse_mode": parse_mode,
             "disable_web_page_preview": True
         }
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
 
         res = self._api_call("sendMessage", payload)
-        return bool(res and res.get("ok"))
+        if res and res.get("ok"):
+            return True
+
+        # Fallback: if Telegram rejected unescaped HTML/Markdown entities (e.g. from Gemini AI),
+        # retry as plain text so the user never silently misses a reply.
+        if parse_mode and "parse entities" in (self.last_error_desc or "").lower():
+            fallback_payload = dict(payload)
+            fallback_payload.pop("parse_mode", None)
+            res = self._api_call("sendMessage", fallback_payload)
+            return bool(res and res.get("ok"))
+
+        return False
 
     def send_chat_action(self, action="typing", chat_id=None):
         """Send chat action (e.g. typing) to authorized chat."""
@@ -624,7 +643,7 @@ class FridgeTelegramBot:
                     ]
                     self.send_message("\n".join(msg), chat_id=target_chat, reply_markup=DEFAULT_REPLY_KEYBOARD)
                 except Exception as e:
-                    self.send_message(f"❌ Ошибка сверки: {e}", chat_id=target_chat, reply_markup=DEFAULT_REPLY_KEYBOARD)
+                    self.send_message(f"❌ Ошибка сверки: {html.escape(str(e))}", chat_id=target_chat, reply_markup=DEFAULT_REPLY_KEYBOARD)
             else:
                 self.send_message("❌ Модуль сверки недоступен.", chat_id=target_chat, reply_markup=DEFAULT_REPLY_KEYBOARD)
 

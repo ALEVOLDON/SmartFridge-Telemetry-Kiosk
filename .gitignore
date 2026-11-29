@@ -8,8 +8,11 @@ ipconfig.txt
 # Database & Telemetry logs
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.log
 monitor.log
+monitor.log.*
 data_backups/
 
 # Personal & Generated Documents

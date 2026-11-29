@@ -7,12 +7,9 @@ Provides:
 - Resilient error handling and graceful offline degradation.
 """
 
-from datetime import datetime
 import json
 import logging
 import os
-import sys
-import urllib.parse
 
 try:
     import requests
@@ -39,7 +36,7 @@ SAMSUNG_RT34MB_SPECS = """
 - Модель: Samsung RT34MB (RT34MBMS/SS/PG), двухкамерный No-Frost.
 - Общий объем: 340 л (Морозильное отделение: 85 л, Холодильное отделение: 255 л).
 - Система охлаждения: Full No-Frost с многопоточным обдувом Multi Flow (без инея и ручной разморозки).
-- Компрессор: поршневой Samsung SK170K-T1U (хладагент R134a, заправка ~115 г).
+- Компрессор: поршневой Samsung SK170K-T1U (хладагент R134a, заправка ~160 г).
 - Конденсатор: встроен в боковые стенки корпуса (hot-wall technology). Нагрев боковых стенок до 40–50°C при активном охлаждении — абсолютно штатный режим (предотвращает конденсат на уплотнителях).
 - ТЭН оттайки: трубчатый нагреватель испарителя мощностью ~155–165 Вт. Цикл оттайки: каждые 12–24 ч на 18–28 мин + пауза стекания капель 7–12 мин.
 - Номинальный КРВ (коэффициент рабочего времени): 0.30–0.45 (20–25 мин работы / 35–55 мин отдыха).
@@ -102,9 +99,12 @@ class GeminiFridgeAdvisor:
 
     def _call_api(self, model: str, payload: dict, timeout: int = 10) -> dict:
         """Execute REST request to Google Generative Language API."""
-        url = f"{API_BASE_URL}/{model}:generateContent?key={self.api_key}"
+        url = f"{API_BASE_URL}/{model}:generateContent"
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json; charset=utf-8"}
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "x-goog-api-key": self.api_key,
+        }
 
         if HAS_REQUESTS:
             resp = requests.post(url, data=body_bytes, headers=headers, timeout=timeout)
@@ -158,8 +158,11 @@ class GeminiFridgeAdvisor:
                         return parts[0]["text"].strip()
                 return "Холодильник слушает, но нейросеть вернула пустой ответ. Попробуйте переформулировать вопрос."
             except Exception as e:
-                last_error = str(e)
-                logger.warning("Gemini model %s failed: %s. Trying next...", mod, e)
+                err_text = str(e)
+                if self.api_key:
+                    err_text = err_text.replace(self.api_key, "***")
+                last_error = err_text
+                logger.warning("Gemini model %s failed: %s. Trying next...", mod, err_text)
 
         logger.error("All Gemini models failed: %s", last_error)
         return (
