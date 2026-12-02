@@ -47,3 +47,10 @@ description: >-
    - Run `git status` and `git diff --stat` to confirm expected files updated (`version.py`, `changelog.json`, `index.html`, `index.en.html`, `static/index.html`, `static/ipad.html`, `README.md`, `README.ru.md`) and no secrets (`config.json`, `*.db`) are staged.
    - Re-run `pytest -v` to confirm everything still passes.
    - Check that badge alt-text and badge URLs in `README.md` / `README.ru.md` match the new version.
+
+6. **Commit, push, and publish GitHub Release:**
+   - Commit the synced release files and push to `origin/main`.
+   - Create the Git tag and GitHub Release so the **Releases** sidebar updates:
+     ```bash
+     gh release create v<version> --title "PRO v<version> — <title>" --notes-file <notes.md> --latest
+     ```
