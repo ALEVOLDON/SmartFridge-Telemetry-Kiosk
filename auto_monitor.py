@@ -326,6 +326,59 @@ def get_cloud_quota_stats():
             "is_local": True
         }
 
+def _has_stored_credentials(data):
+    if not isinstance(data, dict):
+        return False
+    return any(
+        bool(str(data.get(k) or "").strip())
+        for k in ("device_id", "local_key", "api_key", "telegram_bot_token")
+    )
+
+def _read_json_dict(path):
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            return loaded
+    except Exception:
+        pass
+    return None
+
+def _write_json_atomic(path, data):
+    tmp_file = path + ".tmp"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_file, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp_file, path)
+        if os.name != "nt":
+            dir_fd = None
+            try:
+                dir_fd = os.open(os.path.dirname(os.path.abspath(path)) or ".", os.O_RDONLY)
+                os.fsync(dir_fd)
+            except OSError:
+                pass
+            finally:
+                if dir_fd is not None:
+                    os.close(dir_fd)
+        return True
+    except Exception as e:
+        print(f"[CONFIG] Atomic write failed for {path}: {e}")
+        try:
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)
+        except OSError:
+            pass
+        return False
+
 def load_config():
     cfg = {
         "api_region": "eu",
@@ -344,27 +397,36 @@ def load_config():
         "telegram_chat_id": "",
         "telegram_enabled": False
     }
+    bak_file = CONFIG_FILE + ".bak"
     with _config_lock:
-        if os.path.exists(CONFIG_FILE):
-            try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    cfg.update(loaded)
-            except Exception:
-                pass
+        loaded = _read_json_dict(CONFIG_FILE)
+        if loaded is not None and _has_stored_credentials(loaded):
+            cfg.update(loaded)
+        else:
+            bak_loaded = _read_json_dict(bak_file)
+            if bak_loaded is not None and _has_stored_credentials(bak_loaded):
+                print("[CONFIG] Primary config missing/corrupt; recovering from backup")
+                cfg.update(bak_loaded)
+                _write_json_atomic(CONFIG_FILE, cfg)
+            elif loaded is not None:
+                cfg.update(loaded)
     return cfg
 
 def save_config(cfg):
-    tmp_file = CONFIG_FILE + ".tmp"
+    bak_file = CONFIG_FILE + ".bak"
     with _config_lock:
-        try:
-            with open(tmp_file, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=4, ensure_ascii=False)
-            os.replace(tmp_file, CONFIG_FILE)
-        except Exception:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=4, ensure_ascii=False)
+        existing = _read_json_dict(CONFIG_FILE)
+        backup = _read_json_dict(bak_file)
+        if not _has_stored_credentials(cfg):
+            if _has_stored_credentials(existing) or _has_stored_credentials(backup):
+                print("[CONFIG] Refusing to overwrite existing credentials with empty config")
+                return False
+        if existing is not None and _has_stored_credentials(existing):
+            _write_json_atomic(bak_file, existing)
+        ok = _write_json_atomic(CONFIG_FILE, cfg)
+        if ok and _has_stored_credentials(cfg) and not os.path.exists(bak_file):
+            _write_json_atomic(bak_file, cfg)
+        return ok
 
 # No Frost timer counts compressor ON time (~8–10 h), then a 10–25 min
 # sheath heater at ~150–175 W. SK170K cooling is 115–142 W steady.

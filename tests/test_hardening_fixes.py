@@ -1,6 +1,9 @@
 """Regression tests for security, reliability, and performance hardening fixes."""
 
+import json
+import os
 import sqlite3
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -99,6 +102,59 @@ class TestAutoMonitorHardening(unittest.TestCase):
         res_default_2 = client.get("/api/analytics", environ_base={"REMOTE_ADDR": "127.0.0.1"})
         self.assertEqual(res_default_2.status_code, 200)
         self.assertEqual(res_default_2.get_json()["energy"]["tariff"], default_tariff)
+
+    def test_load_config_recovers_from_backup_when_primary_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "config.json")
+            bak_path = cfg_path + ".bak"
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write("{corrupt-json")
+            with open(bak_path, "w", encoding="utf-8") as f:
+                json.dump({"device_id": "dev_backup", "local_key": "key_backup"}, f)
+
+            with patch.object(auto_monitor, "CONFIG_FILE", cfg_path):
+                loaded = auto_monitor.load_config()
+
+            self.assertEqual(loaded["device_id"], "dev_backup")
+            self.assertEqual(loaded["local_key"], "key_backup")
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                repaired = json.load(f)
+            self.assertEqual(repaired["device_id"], "dev_backup")
+
+    def test_save_config_refuses_to_wipe_existing_credentials(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"device_id": "dev123", "local_key": "loc123"}, f)
+
+            with patch.object(auto_monitor, "CONFIG_FILE", cfg_path):
+                ok = auto_monitor.save_config({"device_id": "", "local_key": "", "last_stop_time": "2026-12-02T01:52:00"})
+
+            self.assertFalse(ok)
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                still_intact = json.load(f)
+            self.assertEqual(still_intact["device_id"], "dev123")
+            self.assertEqual(still_intact["local_key"], "loc123")
+
+    def test_save_config_creates_and_updates_backup(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "config.json")
+            bak_path = cfg_path + ".bak"
+
+            with patch.object(auto_monitor, "CONFIG_FILE", cfg_path):
+                ok1 = auto_monitor.save_config({"device_id": "dev1", "local_key": "key1", "device_ip": "192.168.0.102"})
+                self.assertTrue(ok1)
+                self.assertTrue(os.path.exists(bak_path))
+
+                ok2 = auto_monitor.save_config({"device_id": "dev1", "local_key": "key1", "device_ip": "192.168.0.105"})
+                self.assertTrue(ok2)
+
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                primary = json.load(f)
+            with open(bak_path, "r", encoding="utf-8") as f:
+                backup = json.load(f)
+            self.assertEqual(primary["device_ip"], "192.168.0.105")
+            self.assertEqual(backup["device_ip"], "192.168.0.102")
 
 
 if __name__ == "__main__":
