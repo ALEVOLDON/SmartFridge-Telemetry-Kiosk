@@ -287,6 +287,7 @@ function toggleFullScreen() {
     let prevRunningState = null;
     let liveTimerSec = 0;
     let liveTimerMode = '';
+    let serverOffline = false;
 
     let soundEnabled = true;
     try {
@@ -395,9 +396,52 @@ function toggleFullScreen() {
     }
 
     function tickLiveTimer() {
-        if (lastStatus) {
+        if (lastStatus && !serverOffline) {
             liveTimerSec++;
             renderLiveTimer();
+        }
+    }
+
+    function showServerOfflineState() {
+        serverOffline = true;
+        liveTimerMode = 'offline';
+        const cloudDot = document.getElementById('cloud-dot');
+        const cloudText = document.getElementById('cloud-text');
+        if (cloudDot) cloudDot.className = 'dot dot-red';
+        if (cloudText && !isAutoScanning) {
+            cloudText.innerText = 'Нет связи с сервером H96 (возможно, отключено электричество)';
+        }
+        const livePower = document.getElementById('live-power');
+        const liveVoltage = document.getElementById('live-voltage');
+        const liveCurrent = document.getElementById('live-current');
+        if (livePower) livePower.innerHTML = '0.0 <span class="unit">Вт</span>';
+        if (liveVoltage) liveVoltage.innerHTML = '<span style="color:#ef4444;font-weight:bold;">0.0</span> <span class="unit" style="color:#ef4444;">В (НЕТ СВЯЗИ)</span>';
+        if (liveCurrent) liveCurrent.innerHTML = '0.00 <span class="unit">А</span>';
+
+        const desc = document.getElementById('live-state-desc');
+        const cycleBox = document.getElementById('cycle-box-card');
+        const timerTitle = document.getElementById('timer-title');
+        const timerVal = document.getElementById('auto-timer');
+        const verdictEl = document.getElementById('cycle-verdict');
+        if (desc) {
+            desc.innerHTML = '<span class="led-dot led-red"></span> НЕТ СВЯЗИ С СЕРВЕРОМ H96 (ВОЗМОЖНО, ОТКЛЮЧЁН СВЕТ)';
+            desc.style.color = '#ef4444';
+        }
+        if (timerTitle) {
+            timerTitle.innerHTML = UI_ICONS.bolt + ' НЕТ СВЯЗИ С СЕРВЕРОМ (ВОЗМОЖНО, БЛЭКАУТ)';
+            timerTitle.style.color = '#ef4444';
+        }
+        if (timerVal) {
+            timerVal.innerText = '--:--:--';
+            timerVal.style.color = '#ef4444';
+            timerVal.style.background = 'rgba(239, 68, 68, 0.14)';
+            timerVal.style.borderColor = 'rgba(239, 68, 68, 0.45)';
+            timerVal.style.textShadow = '0 0 12px rgba(239, 68, 68, 0.35)';
+        }
+        if (cycleBox) cycleBox.style.borderColor = 'rgba(239, 68, 68, 0.35)';
+        if (verdictEl) {
+            verdictEl.innerText = 'Сервер H96 не отвечает. Ожидание восстановления питания или сети...';
+            verdictEl.style.color = '#fca5a5';
         }
     }
 
@@ -593,7 +637,9 @@ function toggleFullScreen() {
             try { statusAbortCtrl.abort(); } catch (e) {}
         }
         statusAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let timedOut = false;
         const timer = setTimeout(function() {
+            timedOut = true;
             if (statusAbortCtrl) {
                 try { statusAbortCtrl.abort(); } catch (e) {}
             }
@@ -601,18 +647,24 @@ function toggleFullScreen() {
 
         const opts = statusAbortCtrl ? { signal: statusAbortCtrl.signal } : {};
         fetch('/api/status', opts)
-            .then(function(r) { return r.json(); })
+            .then(function(r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
             .then(function(data) {
                 clearTimeout(timer);
                 handleStatusPayload(data);
             })
             .catch(function(err) {
                 clearTimeout(timer);
-                if (err && (err.name === 'AbortError' || err.message === 'The user aborted a request.')) {
-                    return; // silent abort
+                if (!timedOut && err && (err.name === 'AbortError' || err.message === 'The user aborted a request.')) {
+                    return; // superseded by newer poll
                 }
                 console.error('pollStatus error:', err);
                 failedPolls++;
+                if (failedPolls >= 3) {
+                    showServerOfflineState();
+                }
                 if (failedPolls >= 5) { // require 5 consecutive failures (~15s)
                     autoDiscoverNewIP();
                 }
@@ -622,6 +674,7 @@ function toggleFullScreen() {
     function handleStatusPayload(data) {
         failedPolls = 0;
         isAutoScanning = false;
+        serverOffline = false;
         
         if (typeof onInitialDataLoaded === 'function') {
             onInitialDataLoaded();

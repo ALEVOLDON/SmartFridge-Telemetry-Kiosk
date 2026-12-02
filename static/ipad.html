@@ -1058,6 +1058,7 @@
 
         var failedPolls = 0;
         var isAutoScanning = false;
+        var serverOffline = false;
         var lastStatus = null;
         var prevRunningState = null;
         var liveTimerSec = 0;
@@ -1365,6 +1366,48 @@
             }, 45000);
         }
 
+        function showIpadServerOffline() {
+            serverOffline = true;
+            liveTimerMode = 'offline';
+            var pVal = document.getElementById('power-val');
+            var vVal = document.getElementById('volt-val');
+            var cVal = document.getElementById('curr-val');
+            var pStatus = document.getElementById('power-status');
+            var timerBox = document.getElementById('timer-box');
+            var timerMode = document.getElementById('timer-mode');
+            var timerVal = document.getElementById('timer-val');
+            var timerHint = document.getElementById('timer-hint');
+            var lastSync = document.getElementById('last-sync');
+            if (pVal) pVal.innerHTML = '0.0 <span class="dial-unit">Вт</span>';
+            if (vVal) vVal.innerHTML = '<span style="color:#ef4444;">0.0</span> <span class="dial-unit" style="color:#ef4444;">В (НЕТ СВЯЗИ)</span>';
+            if (cVal) cVal.innerHTML = '0.00 <span class="dial-unit">А</span>';
+            if (pStatus) {
+                pStatus.innerHTML = '<span class="led-dot led-red"></span> Нет связи';
+                pStatus.className = 'dial-status color-red';
+            }
+            if (timerBox) timerBox.style.borderColor = '#ef4444';
+            if (timerMode) {
+                timerMode.innerHTML = IPAD_ICONS.bolt + ' НЕТ СВЯЗИ С СЕРВЕРОМ (ВОЗМОЖНО, БЛЭКАУТ)';
+                timerMode.className = 'timer-mode color-red';
+            }
+            if (timerVal) {
+                timerVal.innerHTML = '--:--:--';
+                timerVal.className = 'timer-num color-red';
+            }
+            if (timerHint) {
+                timerHint.innerHTML = IPAD_ICONS.warn + ' Сервер H96 не отвечает. Возможно, отключено электричество или Wi-Fi.';
+            }
+            if (lastSync && !isAutoScanning) {
+                lastSync.innerHTML = IPAD_ICONS.warn + ' Нет связи с сервером H96 (возможно, отключён свет)';
+            }
+        }
+
+        function handleIpadPollFailure() {
+            failedPolls++;
+            if (failedPolls >= 3) showIpadServerOffline();
+            if (failedPolls >= 5) autoDiscoverNewIP();
+        }
+
         function loadStatus() {
             var xhr = new XMLHttpRequest();
             xhr.open('GET', '/api/status', true);
@@ -1374,6 +1417,7 @@
                     if (xhr.status === 200) {
                         failedPolls = 0;
                         isAutoScanning = false;
+                        serverOffline = false;
                         try {
                             var data = JSON.parse(xhr.responseText);
                             if (!ipadSplashDismissed && typeof dismissIpadSplash === 'function') {
@@ -1554,18 +1598,15 @@
                             }
                         } catch(e) {}
                     } else {
-                        failedPolls++;
-                        if (failedPolls >= 5) autoDiscoverNewIP();
+                        handleIpadPollFailure();
                     }
                 }
             };
             xhr.onerror = function() {
-                failedPolls++;
-                if (failedPolls >= 5) autoDiscoverNewIP();
+                handleIpadPollFailure();
             };
             xhr.ontimeout = function() {
-                failedPolls++;
-                if (failedPolls >= 5) autoDiscoverNewIP();
+                handleIpadPollFailure();
             };
             xhr.send();
         }
@@ -1879,7 +1920,7 @@
         }
 
         function tickLiveTimer() {
-            if (lastStatus) {
+            if (lastStatus && !serverOffline) {
                 liveTimerSec++;
                 renderIpadTimer();
             }
