@@ -714,7 +714,7 @@
                     <span style="margin-right:10px; color:#38bdf8; display:inline-flex;"><svg class="ui-icon ui-icon-lg" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3" fill="currentColor" fill-opacity="0.18"/><line x1="5" y1="9" x2="19" y2="9"/><line x1="8" y1="5" x2="8" y2="7"/><line x1="8" y1="12" x2="8" y2="16"/></svg></span>
                     <div>
                         <div style="font-weight:bold; font-size:15px; color:#f8fafc;">
-                            Samsung RT34MB Monitor <span id="ipad-version-badge" style="font-size:10px; background:#0284c7; color:#fff; padding:1px 6px; border-radius:4px;">PRO v3.12.0</span>
+                            Samsung RT34MB Monitor <span id="ipad-version-badge" style="font-size:10px; background:#0284c7; color:#fff; padding:1px 6px; border-radius:4px;">PRO v3.13.0</span>
                         </div>
                         <div style="font-size:11px; color:#94a3b8; margin-top:2px;">Автономный диагностический комплекс No-Frost</div>
                     </div>
@@ -787,7 +787,16 @@
                 <!-- Tab: Changelog -->
                 <div id="ipad-tab-ver" style="display:none;">
                     <div style="background:#0f172a; border-radius:10px; padding:12px; border:1px solid #334155; border-left:4px solid #10b981; margin-bottom:10px;">
-                        <div style="font-weight:bold; color:#10b981;">v3.12.0 Pro (09.10.2026) — Актуальная версия</div>
+                        <div style="font-weight:bold; color:#10b981;">v3.13.0 Pro (02.12.2026) — Актуальная версия</div>
+                        <div>• Отказоустойчивая запись config.json (Crash-Safe): атомарное сохранение конфигурации через fsync, автоматическое резервное копирование и восстановление после жёстких блэкаутов, а также защита от случайного затирания учётных данных.</div>
+                        <div>• Укрепление безопасности, SQLite и Telegram-бота (Hardening): передача API-ключа Gemini строго в HTTP-заголовках (без URL), маскирование токенов в логах, индексы по timestamp в SQLite, защита от дублей блэкаутов и безопасный plain-text fallback при ошибках HTML в Telegram.</div>
+                        <div>• Устойчивость к Wi-Fi jitter и дискретные LAN-сессии Tuya: переход на дискретные LAN-сессии для исключения рассинхрона дельт и залипания 0 Вт, а также увеличение порогов разрыва цикла (180 с) и блэкаутов для фильтрации кратких сетевых помех.</div>
+                        <div>• Watchdog залипания датчика и офлайн-индикация сервера H96: предупреждение о зависании сенсора (порог 20 мин) прямо в статусе режима, а также автоматическая остановка live-таймера и офлайн-баннер в веб-дашборде при обрыве связи с сервером H96 Max.</div>
+                        <div>• Автоматическая защита совместимости ретро-iPad (Pure ES5): внедрён автоматический валидатор Pure ES5 и legacy WebKit CSS для static/ipad.html, встроенный в набор unit-тестов pytest и процедуру релиза.</div>
+                    </div>
+
+                    <div style="background:#0f172a; border-radius:10px; padding:12px; border:1px solid #334155; border-left:4px solid #38bdf8; margin-bottom:10px;">
+                        <div style="font-weight:bold; color:#38bdf8;">v3.12.0 Pro (09.10.2026)</div>
                         <div>• Фильтрация дельта-пакетов Tuya Protocol 3.5: автоматическое удержание последних валидных регистров напряжения, тока и мощности при частичных LAN-ответах розетки, полностью исключающее ложные нулевые провалы (0 В / 0 Вт) и искусственное дробление циклов.</div>
                         <div>• Физическая классификация оттайки по коэффициенту мощности (cos φ): разделение активного ТЭНа оттайки No-Frost (cos φ ≥ 0.90) и индуктивного мотор-компрессора SK170K (cos φ ≈ 0.55–0.75) по реальному соотношению P / (V · I), устойчивое к переключениям ступеней стабилизатора (190–235 В).</div>
                         <div>• Комбинированная векторная иконографика (Duotone + Contour SVG): полная замена системных эмодзи на масштабируемые SVG-иконки с двухтоновой полупрозрачной заливкой в карточках метрик и контурной графикой в кнопках, меню и таблицах архива.</div>

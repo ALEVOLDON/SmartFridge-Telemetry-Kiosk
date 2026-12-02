@@ -15,7 +15,7 @@
     <meta name="apple-mobile-web-app-title" content="Samsung RT34MB">
     
     <script src="chart.umd.min.js"></script>
-    <link rel="stylesheet" href="css/dashboard.css?v=3.12.0.4">
+    <link rel="stylesheet" href="css/dashboard.css?v=3.13.0">
 
     <style>
         /* Safeguard style to ensure instant dark splash screen display on load */
@@ -83,7 +83,7 @@
         <div class="splash-brand">
             <div class="splash-brand-badge">
                 <span class="splash-dot-pulse"></span>
-                <span>TELEMETRY KIOSK • PRO v3.12.0</span>
+                <span>TELEMETRY KIOSK • PRO v3.13.0</span>
             </div>
             <h1 class="splash-title">SAMSUNG <span class="splash-highlight">RT34MB</span></h1>
             <p class="splash-subtitle">Автономный комплекс термодинамики &amp; энергомониторинга</p>
@@ -661,7 +661,7 @@
                 </div>
                 <div>
                     <div class="about-title-row">
-                        Samsung RT34MB Monitor <span class="about-pro-badge">PRO v3.12.0</span>
+                        Samsung RT34MB Monitor <span class="about-pro-badge">PRO v3.13.0</span>
                     </div>
                     <div class="about-subtitle">Автономная система энергомониторинга и предиктивной диагностики No-Frost</div>
                 </div>
@@ -794,6 +794,18 @@
 
             <!-- Tab 3: Changelog -->
             <div id="tab-changelog" style="display:none;">
+                <div class="changelog-card">
+                    <div class="changelog-ver">
+                        <span>v3.13.0 Pro — System Hardening, Crash-Safe Config &amp; Resilience</span>
+                        <span class="changelog-date">02.12.2026</span>
+                    </div>
+                    <div class="changelog-point"><strong>Отказоустойчивая запись config.json (Crash-Safe):</strong> атомарное сохранение конфигурации через fsync, автоматическое резервное копирование и восстановление после жёстких блэкаутов, а также защита от случайного затирания учётных данных.</div>
+                    <div class="changelog-point"><strong>Укрепление безопасности, SQLite и Telegram-бота (Hardening):</strong> передача API-ключа Gemini строго в HTTP-заголовках (без URL), маскирование токенов в логах, индексы по timestamp в SQLite, защита от дублей блэкаутов и безопасный plain-text fallback при ошибках HTML в Telegram.</div>
+                    <div class="changelog-point"><strong>Устойчивость к Wi-Fi jitter и дискретные LAN-сессии Tuya:</strong> переход на дискретные LAN-сессии для исключения рассинхрона дельт и залипания 0 Вт, а также увеличение порогов разрыва цикла (180 с) и блэкаутов для фильтрации кратких сетевых помех.</div>
+                    <div class="changelog-point"><strong>Watchdog залипания датчика и офлайн-индикация сервера H96:</strong> предупреждение о зависании сенсора (порог 20 мин) прямо в статусе режима, а также автоматическая остановка live-таймера и офлайн-баннер в веб-дашборде при обрыве связи с сервером H96 Max.</div>
+                    <div class="changelog-point"><strong>Автоматическая защита совместимости ретро-iPad (Pure ES5):</strong> внедрён автоматический валидатор Pure ES5 и legacy WebKit CSS для static/ipad.html, встроенный в набор unit-тестов pytest и процедуру релиза.</div>
+                </div>
+
                 <div class="changelog-card">
                     <div class="changelog-ver">
                         <span>v3.12.0 Pro — Vector SVG Iconography &amp; Power-Factor (cos φ) Telemetry</span>
@@ -1029,8 +1041,8 @@
     </div>
 </div>
 
-<script src="js/dashboard.js?v=3.12.0.4"></script>
-<script src="js/analytics.js?v=3.12.0.4"></script>
+<script src="js/dashboard.js?v=3.13.0"></script>
+<script src="js/analytics.js?v=3.13.0"></script>
 
 
 </body>
