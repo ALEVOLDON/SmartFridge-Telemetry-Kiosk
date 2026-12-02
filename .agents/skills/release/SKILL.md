@@ -50,7 +50,8 @@ description: >-
 
 6. **Commit, push, and publish GitHub Release:**
    - Commit the synced release files and push to `origin/main`.
-   - Create the Git tag and GitHub Release so the **Releases** sidebar updates:
+   - Create the Git tag and GitHub Release so the **Releases** sidebar updates (always pass `--target main` or a full 40-char SHA, never a short SHA):
      ```bash
-     gh release create v<version> --title "PRO v<version> — <title>" --notes-file <notes.md> --latest
+     gh release create v<version> --target main --title "PRO v<version> — <title>" --notes-file <notes.md> --latest
      ```
+   - Verify both CI workflows (`Run Tests` and `Deploy GitHub Pages`) succeed via `gh run list --limit 4`.
