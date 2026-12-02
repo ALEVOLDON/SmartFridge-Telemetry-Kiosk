@@ -218,6 +218,25 @@ class PagesIndexSyncTests(unittest.TestCase):
         self.assertNotIn('src="/static/', ipad_content)
         self.assertNotIn("url('/static/", ipad_content)
 
+    def test_ipad_html_es5_and_legacy_webkit_compatible(self):
+        import importlib.util
+
+        validator_path = os.path.join(
+            ROOT, ".agents", "skills", "ipad-es5-guard", "scripts", "check_ipad_es5.py"
+        )
+        self.assertTrue(os.path.exists(validator_path), "iPad ES5 validator script must exist")
+        spec = importlib.util.spec_from_file_location("check_ipad_es5", validator_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ipad_path = os.path.join(ROOT, "static", "ipad.html")
+        issues = mod.check_file(ipad_path)
+        self.assertEqual(
+            issues,
+            [],
+            f"iOS 9.3.6 compatibility issues found in static/ipad.html: {issues}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
