@@ -1,0 +1,30 @@
+{
+  "secrets-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/secrets_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "ipad-es5-post-check": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python hooks/ipad_es5_post_check.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
